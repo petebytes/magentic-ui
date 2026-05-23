@@ -1,3 +1,9 @@
+"""Patched utils.py to use fixed NOVNC_PORT from environment variable.
+
+This patch ensures that when NOVNC_PORT is set in the environment,
+the VNC browser uses that port instead of auto-assigning a random port.
+"""
+import os
 import socket
 from pathlib import Path
 from typing import Tuple
@@ -7,6 +13,10 @@ from .base_playwright_browser import PlaywrightBrowser
 from .headless_docker_playwright_browser import HeadlessDockerPlaywrightBrowser
 from .local_playwright_browser import LocalPlaywrightBrowser
 from .vnc_docker_playwright_browser import VncDockerPlaywrightBrowser
+
+# Read fixed ports from environment (set in Dockerfile)
+FIXED_NOVNC_PORT = int(os.environ.get("NOVNC_PORT", "0"))
+FIXED_PLAYWRIGHT_PORT = int(os.environ.get("PLAYWRIGHT_PORT", "0"))
 
 
 def get_available_port() -> tuple[int, socket.socket]:
@@ -27,8 +37,18 @@ def _get_docker_browser_resource_config(
     headless: bool,
     network_name: str = "my-network",
 ) -> Tuple[PlaywrightBrowser, int, int]:
-    if playwright_port == -1:
+    # PATCHED: ALWAYS use fixed ports from env if set, regardless of what's passed in
+    if FIXED_PLAYWRIGHT_PORT > 0:
+        playwright_port = FIXED_PLAYWRIGHT_PORT
+    elif playwright_port == -1:
         playwright_port, sock = get_available_port()
+        sock.close()
+
+    # PATCHED: ALWAYS use fixed VNC port from env if set
+    if FIXED_NOVNC_PORT > 0:
+        novnc_port = FIXED_NOVNC_PORT
+    elif novnc_port == -1:
+        novnc_port, sock = get_available_port()
         sock.close()
 
     if headless:
@@ -37,10 +57,6 @@ def _get_docker_browser_resource_config(
             inside_docker=inside_docker,
         )
     else:
-        if novnc_port == -1:
-            novnc_port, sock = get_available_port()
-            sock.close()
-
         browser = VncDockerPlaywrightBrowser(
             bind_dir=bind_dir,
             playwright_port=playwright_port,
@@ -63,6 +79,8 @@ def get_browser_resource_config(
 ) -> Tuple[ComponentModel, int, int]:
     """
     Create a VNC Docker Playwright Browser Resource configuration. The requested ports for novnc and playwright may be overwritten. The final values for each port number will be in the return value.
+
+    PATCHED: Respects NOVNC_PORT and PLAYWRIGHT_PORT environment variables
 
     Args:
         bind_dir (str): Directory to bind for the browser resource.

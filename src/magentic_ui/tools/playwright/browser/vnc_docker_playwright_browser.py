@@ -1,7 +1,13 @@
+"""Patched VncDockerPlaywrightBrowser with HTTPS support for VNC URLs.
+
+This file patches the vnc_address property to return https:// URLs
+for proper SSL-proxied Live View in Magentic-UI.
+"""
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 
 from pathlib import Path
 import secrets
@@ -18,16 +24,27 @@ from ...._docker import BROWSER_IMAGE
 # Configure logging
 logger = logging.getLogger(__name__)
 
+# Environment variables to control VNC configuration
+VNC_PROTOCOL = os.environ.get("VNC_PROTOCOL", "https")
+# NOVNC_PORT: The port used in external URLs (what frontend sees)
+NOVNC_PORT = int(os.environ.get("NOVNC_PORT", "6080"))
+# NOVNC_BIND_PORT: The actual port VNC container binds to (for Traefik to proxy)
+# If not set, defaults to NOVNC_PORT (backward compatible)
+NOVNC_BIND_PORT = int(os.environ.get("NOVNC_BIND_PORT", str(NOVNC_PORT)))
+# VNC_HOST overrides the hostname in VNC URLs for external access
+VNC_HOST = os.environ.get("VNC_HOST", "")
+
 
 class VncDockerPlaywrightBrowserConfig(BaseModel):
     """
     Configuration for the VNC Docker Playwright Browser.
+    PATCHED: Uses NOVNC_PORT env var for default port
     """
 
     bind_dir: Path
     image: str = BROWSER_IMAGE
     playwright_port: int = 37367
-    novnc_port: int = 6080
+    novnc_port: int = NOVNC_PORT  # Uses env var default
     playwright_websocket_path: str | None = None
     inside_docker: bool = True
     network_name: str = "my-network"
@@ -40,6 +57,8 @@ class VncDockerPlaywrightBrowser(
     A Docker-based Playwright browser implementation with VNC support for visual interaction.
     Provides both programmatic browser control via Playwright and visual access through noVNC.
 
+    PATCHED: Returns https:// URLs for vnc_address when VNC_PROTOCOL=https
+
     Args:
         bind_dir (Path): Directory to bind mount into the container for file access.
         image (str, optional): Docker image name for the VNC-enabled browser. Default: "{BROWSER_IMAGE}".
@@ -51,7 +70,7 @@ class VncDockerPlaywrightBrowser(
 
     Properties:
         browser_address (str): WebSocket URL for Playwright connection.
-        vnc_address (str): HTTP URL for noVNC web interface.
+        vnc_address (str): HTTP/HTTPS URL for noVNC web interface (protocol controlled by VNC_PROTOCOL env).
 
     Example:
         ```python
@@ -80,7 +99,7 @@ class VncDockerPlaywrightBrowser(
         image: str = BROWSER_IMAGE,
         playwright_port: int = 37367,
         playwright_websocket_path: str | None = None,
-        novnc_port: int = 6080,
+        novnc_port: int = NOVNC_PORT,  # Uses env var default
         inside_docker: bool = True,
         network_name: str = "my-network",
     ):
@@ -134,8 +153,15 @@ class VncDockerPlaywrightBrowser(
     def vnc_address(self) -> str:
         """
         Get the address of the noVNC server.
+        PATCHED: Returns https:// when VNC_PROTOCOL env is set to https
+        Uses VNC_HOST env var for external hostname:port if set
         """
-        return f"http://{self._hostname}:{self._novnc_port}/vnc.html"
+        if VNC_HOST:
+            # VNC_HOST includes the external port (e.g., fara.h.lanxcape.com:6080)
+            return f"{VNC_PROTOCOL}://{VNC_HOST}/vnc.html"
+        else:
+            # Fallback to internal hostname with internal port
+            return f"{VNC_PROTOCOL}://{self._hostname}:{self._novnc_port}/vnc.html"
 
     @property
     def novnc_port(self) -> int:
@@ -154,9 +180,12 @@ class VncDockerPlaywrightBrowser(
     async def create_container(self) -> Container:
         """
         Start a headless Playwright browser using the official Playwright Docker image.
+        PATCHED: Uses NOVNC_BIND_PORT for actual port binding to avoid Traefik conflict
         """
+        # Use NOVNC_BIND_PORT for container port binding, NOVNC_PORT for container internal port
+        bind_port = NOVNC_BIND_PORT
         logger.info(
-            f"Starting headless Playwright browser on port {self._playwright_port}..."
+            f"Starting headless Playwright browser on port {self._playwright_port}, VNC bind port {bind_port}..."
         )
 
         client = docker.from_env()
@@ -170,7 +199,9 @@ class VncDockerPlaywrightBrowser(
             network=self._network_name if self._inside_docker else None,
             ports={
                 f"{self._playwright_port}/tcp": self._playwright_port,
-                f"{self._novnc_port}/tcp": self._novnc_port,
+                # PATCHED: Bind container port to NOVNC_BIND_PORT on host
+                # Container internally uses self._novnc_port, exposed on host as bind_port
+                f"{self._novnc_port}/tcp": bind_port,
             },
             volumes={
                 str(self._bind_dir.resolve()): {"bind": "/workspace", "mode": "rw"}
