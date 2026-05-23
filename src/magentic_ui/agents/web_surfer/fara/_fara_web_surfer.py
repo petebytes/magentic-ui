@@ -261,6 +261,7 @@ class FaraWebSurfer(WebSurfer):
                     "type": "browser_address",
                     "novnc_port": str(self._browser.novnc_port),
                     "playwright_port": str(self._browser.playwright_port),
+                    "vnc_address": self._browser.vnc_address if hasattr(self._browser, "vnc_address") else f"http://localhost:{self._browser.novnc_port}/vnc.html",
                 },
             )
             # Reset the flag so we don't send the message again
